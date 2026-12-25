@@ -592,6 +592,95 @@ def extract_from_json_payload(
             )
         return findings
 
+    # 4b. box64-wrapper-diff check-arity JSON
+    if "box64_repo" in data and "mismatches" in data and "checked_count" in data:
+        bits = data.get("bits", 32)
+        for item in data.get("mismatches") or []:
+            if not isinstance(item, dict):
+                continue
+            raw_sev = str(item.get("severity", "warning"))
+            sev = "error" if raw_sev == "critical" else "warning"
+            if sev != "error" and not include_warnings:
+                continue
+            sym = str(item.get("symbol", "?"))
+            macro = str(item.get("macro", "GOM"))
+            sig = str(item.get("signature", ""))
+            hdr = str(item.get("header_file", ""))
+            ln = item.get("header_line")
+            c_file = Path(str(item.get("c_file", ""))).name
+            c_line = item.get("c_line")
+            sig_a = item.get("sig_arity")
+            c_a = item.get("c_arity")
+            reason = str(item.get("reason") or "")
+            findings.append(
+                SignalFinding(
+                    fingerprint=make_fingerprint("wrapper_arity", str(bits), sym, sig),
+                    category="wrapper_arity",
+                    severity=sev,
+                    title=f"Wrapper arity mismatch {macro}(`{sym}`, `{sig}`) [sig={sig_a} vs c={c_a}]",
+                    location=f"{hdr}:{ln}" if ln else hdr,
+                    action=f"{c_file}:{c_line} — {reason}" if c_file else reason,
+                    sources=[source],
+                    meta={"file": hdr, "line": ln, "symbol": sym, "bits": bits},
+                )
+            )
+        return findings
+
+    # 4c. box64-triage box32-test (box32_suite) JSON
+    if data.get("mode") == "box32_suite":
+        arch = str(data.get("arch") or "x86_64")
+        for case in data.get("cases") or []:
+            if not isinstance(case, dict):
+                continue
+            cname = str(case.get("name", "?"))
+            verdict = case.get("ab_verdict")
+            if verdict is not None:
+                if verdict == "regression":
+                    b_info = case.get("b") if isinstance(case.get("b"), dict) else {}
+                    b_rc = b_info.get("returncode")
+                    b_err = str(b_info.get("stderr") or "").splitlines()[:1]
+                    findings.append(
+                        SignalFinding(
+                            fingerprint=make_fingerprint("box32_regression", cname, arch),
+                            category="box32_regression",
+                            severity="error",
+                            title=f"Box32 probe `{cname}` regressed (`{arch}`, rc={b_rc})",
+                            location=cname,
+                            action=b_err[0] if b_err else f"Run box64-triage box32-test --cases {cname}",
+                            sources=[source],
+                            meta={"probe": cname, "arch": arch, "ab_verdict": verdict},
+                        )
+                    )
+                elif verdict == "both_fail" and include_warnings:
+                    findings.append(
+                        SignalFinding(
+                            fingerprint=make_fingerprint("box32_preexisting", cname, arch),
+                            category="box32_regression",
+                            severity="warning",
+                            title=f"Box32 probe `{cname}` pre-existing failure on both base and head (`{arch}`)",
+                            location=cname,
+                            action=f"Run box64-triage box32-test --cases {cname}",
+                            sources=[source],
+                            meta={"probe": cname, "arch": arch, "ab_verdict": verdict},
+                        )
+                    )
+            elif case.get("status") != "pass":
+                rc = case.get("returncode")
+                err_lines = str(case.get("stderr") or "").splitlines()[:1]
+                findings.append(
+                    SignalFinding(
+                        fingerprint=make_fingerprint("box32_regression", cname, arch),
+                        category="box32_regression",
+                        severity="error",
+                        title=f"Box32 probe `{cname}` failed (`{arch}`, rc={rc})",
+                        location=cname,
+                        action=err_lines[0] if err_lines else f"Run box64-triage box32-test --cases {cname}",
+                        sources=[source],
+                        meta={"probe": cname, "arch": arch, "returncode": rc},
+                    )
+                )
+        return findings
+
     # 5. box64-dynarec-oracle report (single / ab / gap_fuzz)
     if data.get("mode") == "gap_fuzz":
         for entry in data.get("results") or []:
@@ -691,7 +780,7 @@ def _determine_primary_route(findings: Sequence[SignalFinding]) -> str:
     if not findings:
         return "clean"
     cats = {f.category for f in findings if f.severity == "error"} or {f.category for f in findings}
-    if cats & {"wrapper_gap", "dlopen_failure", "wrapper_lint"}:
+    if cats & {"wrapper_gap", "dlopen_failure", "wrapper_lint", "wrapper_arity"}:
         return "route_a_wrapper_gap"
     if cats & {"dynarec_bug", "dynarec_missing_opcode", "bench_regression"}:
         return "route_b_dynarec_bug"

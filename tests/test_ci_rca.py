@@ -206,6 +206,88 @@ class TestBox64CiRca(unittest.TestCase):
             data = json.loads(json_f.read_text(encoding="utf-8"))
             self.assertEqual(data["summary"]["unique_findings"], 2)
 
+    def test_ingests_wrapper_arity_and_box32_suite_json(self) -> None:
+        arity_json = {
+            "box64_repo": "/tmp/box64",
+            "bits": 32,
+            "checked_count": 811,
+            "skipped_variadic": 40,
+            "unresolved_targets": 250,
+            "mismatch_count": 2,
+            "critical_count": 1,
+            "mismatches": [
+                {
+                    "header_file": "src/wrapped32/wrappedlibc_private.h",
+                    "header_line": 1759,
+                    "macro": "GOS",
+                    "symbol": "strtof128",
+                    "target_func": "my32_strtof128",
+                    "signature": "pEEpBp_",
+                    "sig_arity": 3,
+                    "c_file": "src/wrapped32/wrappedlibc.c",
+                    "c_line": 1718,
+                    "c_arity": 4,
+                    "severity": "critical",
+                    "reason": "Signature passes 3 arg(s) but my32_strtof128 expects 4",
+                },
+                {
+                    "header_file": "src/wrapped32/wrappedlibc_private.h",
+                    "header_line": 100,
+                    "macro": "GO2",
+                    "symbol": "__realpath_chk",
+                    "target_func": "my32_realpath",
+                    "signature": "pEEppi",
+                    "sig_arity": 4,
+                    "c_file": "src/wrapped32/wrappedlibc.c",
+                    "c_line": 200,
+                    "c_arity": 3,
+                    "severity": "warning",
+                    "reason": "trailing guest arg ignored",
+                },
+            ],
+        }
+        box32_ab_json = {
+            "mode": "box32_suite",
+            "status": "fail",
+            "arch": "x86_64",
+            "total": 3,
+            "passed": 2,
+            "failed": 1,
+            "cases": [
+                {"name": "mmap32_boundary", "status": "pass", "ab_verdict": "both_pass"},
+                {
+                    "name": "strtold_convert",
+                    "status": "fail",
+                    "ab_verdict": "both_fail",
+                    "b": {"status": "fail", "returncode": -6, "stderr": "Symbol strtold not found"},
+                },
+                {
+                    "name": "float128_convert",
+                    "status": "pass",
+                    "ab_verdict": "regression",
+                    "b": {"status": "fail", "returncode": -11, "stderr": "SIGSEGV in libc.so.6"},
+                },
+            ],
+        }
+
+        report = extract_signal_report(
+            [
+                ("arity.json", json.dumps(arity_json)),
+                ("box32_test.json", json.dumps(box32_ab_json)),
+            ],
+            include_warnings=False,
+        )
+        # Warning (__realpath_chk) and pre-existing both_fail (strtold_convert) must be stripped
+        self.assertEqual(report.status, "fail")
+        self.assertEqual(report.primary_route, "route_a_wrapper_gap")
+        self.assertEqual(report.unique_findings_count, 2)
+        cats = {f.category for f in report.findings}
+        self.assertEqual(cats, {"wrapper_arity", "box32_regression"})
+        anns = render_github_annotations(report)
+        self.assertTrue(
+            any("file=src/wrapped32/wrappedlibc_private.h,line=1759" in a for a in anns)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

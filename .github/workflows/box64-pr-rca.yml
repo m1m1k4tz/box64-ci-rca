@@ -35,6 +35,22 @@ on:
         description: "Run box64-wrapper-diff lint on modified wrapped*_private.h headers."
         type: boolean
         default: true
+      run-arity-check:
+        description: "Run box64-wrapper-diff check-arity --critical-only on modified wrapped* headers/C files."
+        type: boolean
+        default: true
+      run-box32-test:
+        description: "Run box64-triage box32-test A/B probes when box32=true on x86_64."
+        type: boolean
+        default: true
+      skip-ctest:
+        description: "Skip ctest (auto-enabled on cross-arch builds when false is not explicitly needed)."
+        type: boolean
+        default: false
+      bench-kernels:
+        description: "Optional box64-triage pr-test --bench-kernels spec (e.g. default)."
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       box64-repository:
@@ -55,6 +71,10 @@ on:
         default: false
       ctest-regex:
         description: "Optional ctest -R regex"
+        type: string
+        default: ""
+      bench-kernels:
+        description: "Optional micro-bench kernels (e.g. default)"
         type: string
         default: ""
 
@@ -81,11 +101,21 @@ jobs:
           git clone --depth=1 https://github.com/m1m1k4tz/box64-opcode-matrix.git tools/box64-opcode-matrix
           git clone --depth=1 https://github.com/m1m1k4tz/box64-dynarec-oracle.git tools/box64-dynarec-oracle
 
-      - name: Install build dependencies
+      - name: Install build dependencies & target toolchain
         shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake ninja-build ccache mold python3
+          PKGS=(cmake ninja-build ccache mold python3 binutils)
+          TARGET_ARCH="${{ inputs.arch || 'x86_64' }}"
+          if [ "$TARGET_ARCH" = "arm64" ]; then
+            PKGS+=(gcc-aarch64-linux-gnu qemu-user)
+          elif [ "$TARGET_ARCH" = "rv64" ]; then
+            PKGS+=(gcc-riscv64-linux-gnu qemu-user)
+          elif [ "${{ inputs.box32 }}" = "true" ] && [ "${{ inputs.run-box32-test != false }}" = "true" ]; then
+            PKGS+=(gcc-multilib libc6-dev-i386)
+          fi
+          sudo apt-get install -y -qq "${PKGS[@]}"
 
       - name: Run out-of-tree exact-base vs PR-head regression test
         id: pr_test
@@ -94,11 +124,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p rca-artifacts
+          TARGET_ARCH="${{ inputs.arch || 'x86_64' }}"
           ARGS=(
             pr-test
             --box64-repo "$PWD/box64"
             --tools-root "$PWD/tools"
-            --arch "${{ inputs.arch || 'x86_64' }}"
+            --arch "$TARGET_ARCH"
             --format json
             -o "$PWD/rca-artifacts/pr_test.json"
           )
@@ -113,32 +144,86 @@ jobs:
           if [ "${{ inputs.box32 }}" = "true" ]; then
             ARGS+=(--box32)
           fi
-          if [ -n "${{ inputs.ctest-regex }}" ]; then
+          if [ "${{ inputs.skip-ctest }}" = "true" ] || [ "$TARGET_ARCH" != "x86_64" ]; then
+            ARGS+=(--skip-ctest)
+          elif [ -n "${{ inputs.ctest-regex }}" ]; then
             ARGS+=(--ctest-regex "${{ inputs.ctest-regex }}")
+          fi
+          if [ -n "${{ inputs.bench-kernels }}" ]; then
+            ARGS+=(--bench-kernels "${{ inputs.bench-kernels }}")
           fi
           PYTHONPATH="$PWD/tools/box64-triage/src" python3 -m box64_triage.cli "${ARGS[@]}" > /dev/null
 
-      - name: Lint wrapped*_private.h headers changed in PR
-        if: ${{ inputs.run-wrapper-lint != false }}
+      - name: Lint & arity-audit wrapper files changed in PR
+        if: ${{ inputs.run-wrapper-lint != false || inputs.run-arity-check != false }}
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p rca-artifacts/lint
-          HEAD_DIR="/tmp/box64-pr-test-pr-${{ inputs.pr-number }}/src-head"
-          if [ ! -d "$HEAD_DIR" ]; then
-            HEAD_DIR="/tmp/box64-pr-test-refs/src-head"
+          mkdir -p rca-artifacts/lint rca-artifacts/arity
+          WORK_DIR="/tmp/box64-pr-test-pr-${{ inputs.pr-number }}"
+          if [ ! -d "$WORK_DIR/src-head" ]; then
+            WORK_DIR="/tmp/box64-pr-test-refs"
           fi
+          HEAD_DIR="$WORK_DIR/src-head"
           if [ -d "$HEAD_DIR/.git" ]; then
-            CHANGED=$(git -C "$HEAD_DIR" diff --name-only HEAD^1 HEAD -- 'src/wrapped*/*_private.h' || true)
-            idx=0
-            for rel in $CHANGED; do
-              if [ -f "$HEAD_DIR/$rel" ]; then
-                idx=$((idx + 1))
-                PYTHONPATH="$PWD/tools/box64-wrapper-diff/src" python3 -m box64_wrapper_diff.cli lint \
-                  "$HEAD_DIR/$rel" --format json -o "$PWD/rca-artifacts/lint/lint_${idx}.json" || true
-              fi
-            done
+            if [ "${{ inputs.run-wrapper-lint != false }}" = "true" ]; then
+              CHANGED_H=$(git -C "$HEAD_DIR" diff --name-only HEAD^1 HEAD -- 'src/wrapped*/*_private.h' || true)
+              idx=0
+              for rel in $CHANGED_H; do
+                if [ -f "$HEAD_DIR/$rel" ]; then
+                  idx=$((idx + 1))
+                  PYTHONPATH="$PWD/tools/box64-wrapper-diff/src" python3 -m box64_wrapper_diff.cli lint \
+                    "$HEAD_DIR/$rel" --format json -o "$PWD/rca-artifacts/lint/lint_${idx}.json" || true
+                fi
+              done
+            fi
+            if [ "${{ inputs.run-arity-check != false }}" = "true" ]; then
+              CHANGED_W=$(git -C "$HEAD_DIR" diff --name-only HEAD^1 HEAD -- 'src/wrapped*/*' || true)
+              idx=0
+              declare -A SEEN_AUDIT=()
+              for rel in $CHANGED_W; do
+                base=$(basename "$rel")
+                stem="${base%_private.h}"
+                stem="${stem%.c}"
+                case "$stem" in
+                  wrapped*)
+                    bits=64
+                    if [[ "$rel" == src/wrapped32/* ]]; then
+                      bits=32
+                    fi
+                    key="${bits}:${stem}"
+                    if [ -z "${SEEN_AUDIT[$key]:-}" ]; then
+                      SEEN_AUDIT[$key]=1
+                      idx=$((idx + 1))
+                      PYTHONPATH="$PWD/tools/box64-wrapper-diff/src" python3 -m box64_wrapper_diff.cli check-arity \
+                        --box64-repo "$HEAD_DIR" --bits "$bits" --header "${stem}_private.h" --critical-only \
+                        --format json -o "$PWD/rca-artifacts/arity/arity_${idx}.json" || true
+                    fi
+                    ;;
+                esac
+              done
+            fi
+          fi
+
+      - name: Run Box32 runtime regression probes (A/B base vs head)
+        if: ${{ inputs.box32 == true && (inputs.arch || 'x86_64') == 'x86_64' && inputs.run-box32-test != false }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK_DIR="/tmp/box64-pr-test-pr-${{ inputs.pr-number }}"
+          if [ ! -d "$WORK_DIR/build-head" ]; then
+            WORK_DIR="/tmp/box64-pr-test-refs"
+          fi
+          if [ -x "$WORK_DIR/build-base/box64" ] && [ -x "$WORK_DIR/build-head/box64" ]; then
+            PYTHONPATH="$PWD/tools/box64-triage/src" python3 -m box64_triage.cli box32-test \
+              --arch x86_64 \
+              --box64 "$WORK_DIR/build-base/box64" \
+              --box64-b "$WORK_DIR/build-head/box64" \
+              --box64-repo "$WORK_DIR/src-head" \
+              --format json \
+              -o "$PWD/rca-artifacts/box32_test.json" > /dev/null || true
           fi
 
       - name: Emit signal-only CI RCA summary & annotations
@@ -147,7 +232,7 @@ jobs:
         uses: ./tools/box64-ci-rca
         with:
           inputs: rca-artifacts
-          title: "Box64 PR Regression & Wrapper Lint RCA"
+          title: "Box64 PR Regression, Wrapper Audit & Box32 RCA"
           write-step-summary: "true"
           emit-annotations: "true"
           fail-on-error: "true"
@@ -161,4 +246,5 @@ jobs:
             ${{ steps.rca.outputs.json-path }}
             ${{ steps.rca.outputs.markdown-path }}
             rca-artifacts/pr_test.json
+            rca-artifacts/box32_test.json
           if-no-files-found: ignore

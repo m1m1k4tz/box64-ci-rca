@@ -1,0 +1,109 @@
+name: Box64 RV64 Micro-Bench & Oracle Smoke RCA
+
+on:
+  workflow_call:
+    inputs:
+      box64-repository:
+        description: "Box64 repository (owner/repo) to cross-compile for RV64."
+        type: string
+        default: "ptitSeb/box64"
+      box64-ref:
+        description: "Git ref / branch / SHA of Box64."
+        type: string
+        default: "main"
+      rv64-profile:
+        description: "RV64 QEMU CPU profile (e.g. vlen256_zfa, vlen256_full)."
+        type: string
+        default: "vlen256_zfa"
+      kernels:
+        description: "box64-triage bench micro-kernel spec."
+        type: string
+        default: "alu_flags_loop,sse_fma_vec,avx2_shuffle_perm,fp_rounding_zfa"
+  workflow_dispatch:
+    inputs:
+      box64-repository:
+        type: string
+        default: "ptitSeb/box64"
+      box64-ref:
+        type: string
+        default: "main"
+      rv64-profile:
+        type: string
+        default: "vlen256_zfa"
+      kernels:
+        type: string
+        default: "alu_flags_loop,sse_fma_vec,avx2_shuffle_perm,fp_rounding_zfa"
+
+permissions:
+  contents: read
+
+jobs:
+  rv64-smoke-rca:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout box64-ci-rca
+        uses: actions/checkout@v4
+        with:
+          path: tools/box64-ci-rca
+
+      - name: Install RV64 cross-toolchain and QEMU user-mode
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build ccache gcc-riscv64-linux-gnu qemu-user binutils
+
+      - name: Checkout Box64 & companion tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --branch "${{ inputs.box64-ref || 'main' }}" \
+            "https://github.com/${{ inputs.box64-repository || 'ptitSeb/box64' }}.git" box64
+          git clone --depth=1 https://github.com/m1m1k4tz/box64-triage.git tools/box64-triage
+          git clone --depth=1 https://github.com/m1m1k4tz/box64-dynarec-oracle.git tools/box64-dynarec-oracle
+          git clone --depth=1 https://github.com/m1m1k4tz/box64-opcode-matrix.git tools/box64-opcode-matrix
+
+      - name: Cross-compile Box64 for RV64
+        shell: bash
+        run: |
+          PYTHONPATH="$PWD/tools/box64-triage/src" python3 -m box64_triage.cli build \
+            --box64-repo "$PWD/box64" \
+            --build-dir /tmp/box64-build-rv64 \
+            --arch rv64
+
+      - name: Run RV64 micro-kernel correctness + codegen suite
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p rca-artifacts
+          PYTHONPATH="$PWD/tools/box64-triage/src" python3 -m box64_triage.cli bench \
+            --arch rv64 \
+            --box64 /tmp/box64-build-rv64/box64 \
+            --tools-root "$PWD/tools" \
+            --rv64-profile "${{ inputs.rv64-profile || 'vlen256_zfa' }}" \
+            --nativeflags 0 \
+            --kernels "${{ inputs.kernels || 'alu_flags_loop,sse_fma_vec,avx2_shuffle_perm,fp_rounding_zfa' }}" \
+            -j 4 \
+            --format json \
+            -o "$PWD/rca-artifacts/rv64_bench.json" > /dev/null
+
+      - name: Emit signal-only RV64 RCA summary
+        id: rca
+        if: always()
+        uses: ./tools/box64-ci-rca
+        with:
+          inputs: rca-artifacts/rv64_bench.json
+          title: "Box64 RV64 (${{ inputs.rv64-profile || 'vlen256_zfa' }}) Smoke RCA"
+          write-step-summary: "true"
+          emit-annotations: "true"
+          fail-on-error: "true"
+
+      - name: Upload RV64 bench + RCA artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box64-rv64-signal-rca
+          path: |
+            ${{ steps.rca.outputs.json-path }}
+            rca-artifacts/rv64_bench.json
+          if-no-files-found: ignore

@@ -1,0 +1,170 @@
+name: "Box64 Signal-Only CI RCA"
+description: "Strip benign noise from Box64 CI logs and companion JSON reports (box64-triage, box64-wrapper-diff, box64-dynarec-oracle), deduplicate by root-cause fingerprint, and publish concise signal to GITHUB_STEP_SUMMARY, annotations, and optional sticky PR comments."
+author: "Alexander Arnold"
+
+inputs:
+  inputs:
+    description: "Space- or newline-separated log/JSON files or directories to analyze."
+    required: true
+  title:
+    description: "Heading used in the rendered Markdown summary."
+    required: false
+    default: "Box64 CI RCA"
+  max-findings:
+    description: "Maximum number of unique findings shown in the Markdown table."
+    required: false
+    default: "15"
+  include-warnings:
+    description: "Include severity=warning findings (default: errors only)."
+    required: false
+    default: "false"
+  include-missing-opcodes:
+    description: "Include BOX64_DYNAREC_MISSING stop warnings from raw logs."
+    required: false
+    default: "false"
+  write-step-summary:
+    description: "Append concise signal Markdown to $GITHUB_STEP_SUMMARY."
+    required: false
+    default: "true"
+  emit-annotations:
+    description: "Emit native GitHub Actions ::error / ::warning workflow annotations."
+    required: false
+    default: "true"
+  fail-on-error:
+    description: "Fail this step (exit 1) if any severity=error finding is detected."
+    required: false
+    default: "false"
+  json-out:
+    description: "Path to write structured signal_rca.json."
+    required: false
+    default: ""
+  markdown-out:
+    description: "Path to write rendered signal_rca.md."
+    required: false
+    default: ""
+  post-pr-comment:
+    description: "Create/update a single sticky PR comment (<!-- box64-ci-rca -->) when findings > 0."
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used when post-pr-comment is true."
+    required: false
+    default: "${{ github.token }}"
+
+outputs:
+  status:
+    description: "'pass' if zero error findings, otherwise 'fail'."
+    value: ${{ steps.extract.outputs.status }}
+  primary-route:
+    description: "Primary RCA route (clean, route_a_wrapper_gap, route_b_dynarec_bug, route_c_test_or_crash)."
+    value: ${{ steps.extract.outputs.primary_route }}
+  finding-count:
+    description: "Count of unique deduplicated findings."
+    value: ${{ steps.extract.outputs.finding_count }}
+  error-count:
+    description: "Count of severity=error findings."
+    value: ${{ steps.extract.outputs.error_count }}
+  has-findings:
+    description: "'true' if finding-count > 0, else 'false'."
+    value: ${{ steps.extract.outputs.has_findings }}
+  top-fingerprint:
+    description: "Stable 12-char fingerprint of the top finding."
+    value: ${{ steps.extract.outputs.top_fingerprint }}
+  noise-reduction-pct:
+    description: "Percentage of raw input lines stripped as noise."
+    value: ${{ steps.extract.outputs.noise_reduction_pct }}
+  json-path:
+    description: "Path to generated signal_rca.json."
+    value: ${{ steps.extract.outputs.json_path }}
+  markdown-path:
+    description: "Path to generated signal_rca.md."
+    value: ${{ steps.extract.outputs.markdown_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Extract noise-stripped Box64 RCA signal
+      id: extract
+      shell: bash
+      env:
+        RCA_INPUTS: ${{ inputs.inputs }}
+        RCA_TITLE: ${{ inputs.title }}
+        RCA_MAX_FINDINGS: ${{ inputs.max-findings }}
+        RCA_INCLUDE_WARNINGS: ${{ inputs.include-warnings }}
+        RCA_INCLUDE_MISSING_OPCODES: ${{ inputs.include-missing-opcodes }}
+        RCA_WRITE_SUMMARY: ${{ inputs.write-step-summary }}
+        RCA_EMIT_ANNOTATIONS: ${{ inputs.emit-annotations }}
+        RCA_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        RCA_JSON_OUT: ${{ inputs.json-out }}
+        RCA_MD_OUT: ${{ inputs.markdown-out }}
+        RCA_STICKY: ${{ inputs.post-pr-comment }}
+      run: |
+        set -euo pipefail
+        JSON_PATH="${RCA_JSON_OUT:-${RUNNER_TEMP}/box64-signal-rca.json}"
+        MD_PATH="${RCA_MD_OUT:-${RUNNER_TEMP}/box64-signal-rca.md}"
+        echo "json_path=${JSON_PATH}" >> "$GITHUB_OUTPUT"
+        echo "markdown_path=${MD_PATH}" >> "$GITHUB_OUTPUT"
+
+        ARGS=(
+          extract
+          --title "${RCA_TITLE}"
+          --max-findings "${RCA_MAX_FINDINGS}"
+          --json-out "${JSON_PATH}"
+          --markdown-out "${MD_PATH}"
+          --github-output
+        )
+        if [ "${RCA_WRITE_SUMMARY}" = "true" ]; then
+          ARGS+=(--github-step-summary)
+        fi
+        if [ "${RCA_EMIT_ANNOTATIONS}" = "true" ]; then
+          ARGS+=(--annotations)
+        fi
+        if [ "${RCA_INCLUDE_WARNINGS}" = "true" ]; then
+          ARGS+=(--include-warnings)
+        fi
+        if [ "${RCA_INCLUDE_MISSING_OPCODES}" = "true" ]; then
+          ARGS+=(--include-missing-opcodes)
+        fi
+        if [ "${RCA_STICKY}" = "true" ]; then
+          ARGS+=(--sticky-marker)
+        fi
+        if [ "${RCA_FAIL_ON_ERROR}" = "true" ]; then
+          ARGS+=(--fail-on-error)
+        fi
+
+        # Split whitespace/newline-delimited input paths into argv safely.
+        read -r -a INPUT_ARRAY <<< "$(echo "${RCA_INPUTS}" | tr '\n' ' ')"
+        python3 "${GITHUB_ACTION_PATH}/scripts/box64_ci_rca.py" "${ARGS[@]}" "${INPUT_ARRAY[@]}"
+
+    - name: Upsert sticky PR RCA comment (signal-only)
+      if: ${{ always() && inputs.post-pr-comment == 'true' && github.event_name == 'pull_request' && steps.extract.outputs.has_findings == 'true' }}
+      uses: actions/github-script@v7
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require("fs");
+          const body = fs.readFileSync("${{ steps.extract.outputs.markdown_path }}", "utf8");
+          const marker = "<!-- box64-ci-rca -->";
+          const { owner, repo } = context.repo;
+          const issue_number = context.issue.number;
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner,
+            repo,
+            issue_number,
+          });
+          const existing = comments.find((c) => c.body && c.body.includes(marker));
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner,
+              repo,
+              comment_id: existing.id,
+              body,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body,
+            });
+          }

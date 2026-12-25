@@ -1,0 +1,164 @@
+name: Box64 PR Regression & Wrapper Lint RCA
+
+on:
+  workflow_call:
+    inputs:
+      box64-repository:
+        description: "Box64 repository (owner/repo) to test."
+        type: string
+        default: "ptitSeb/box64"
+      pr-number:
+        description: "Pull request number to regression-test (exact base vs PR head)."
+        type: number
+        required: false
+      base-ref:
+        description: "Optional explicit base git ref (used when pr-number is omitted)."
+        type: string
+        default: ""
+      head-ref:
+        description: "Optional explicit head git ref (used when pr-number is omitted)."
+        type: string
+        default: "main"
+      arch:
+        description: "Target architecture (x86_64, rv64, arm64)."
+        type: string
+        default: "x86_64"
+      box32:
+        description: "Build with -DBOX32=ON."
+        type: boolean
+        default: false
+      ctest-regex:
+        description: "Optional ctest -R filter."
+        type: string
+        default: ""
+      run-wrapper-lint:
+        description: "Run box64-wrapper-diff lint on modified wrapped*_private.h headers."
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      box64-repository:
+        description: "Box64 repository (owner/repo)"
+        type: string
+        default: "ptitSeb/box64"
+      pr-number:
+        description: "Upstream PR number (leave empty to test base-ref..head-ref)"
+        type: string
+        default: ""
+      arch:
+        description: "Target architecture (x86_64, rv64, arm64)"
+        type: string
+        default: "x86_64"
+      box32:
+        description: "Enable Box32 (-DBOX32=ON)"
+        type: boolean
+        default: false
+      ctest-regex:
+        description: "Optional ctest -R regex"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pr-regression-rca:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout box64-ci-rca
+        uses: actions/checkout@v4
+        with:
+          path: tools/box64-ci-rca
+
+      - name: Checkout Box64 & companion tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p tools
+          git clone --depth=50 "https://github.com/${{ inputs.box64-repository || 'ptitSeb/box64' }}.git" box64
+          git clone --depth=1 https://github.com/m1m1k4tz/box64-triage.git tools/box64-triage
+          git clone --depth=1 https://github.com/m1m1k4tz/box64-wrapper-diff.git tools/box64-wrapper-diff
+          git clone --depth=1 https://github.com/m1m1k4tz/box64-opcode-matrix.git tools/box64-opcode-matrix
+          git clone --depth=1 https://github.com/m1m1k4tz/box64-dynarec-oracle.git tools/box64-dynarec-oracle
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build ccache mold python3
+
+      - name: Run out-of-tree exact-base vs PR-head regression test
+        id: pr_test
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p rca-artifacts
+          ARGS=(
+            pr-test
+            --box64-repo "$PWD/box64"
+            --tools-root "$PWD/tools"
+            --arch "${{ inputs.arch || 'x86_64' }}"
+            --format json
+            -o "$PWD/rca-artifacts/pr_test.json"
+          )
+          if [ -n "${{ inputs.pr-number }}" ]; then
+            ARGS+=(--pr "${{ inputs.pr-number }}" --remote-url "https://github.com/${{ inputs.box64-repository || 'ptitSeb/box64' }}.git")
+          else
+            ARGS+=(--head-ref "${{ inputs.head-ref || 'main' }}")
+            if [ -n "${{ inputs.base-ref }}" ]; then
+              ARGS+=(--base-ref "${{ inputs.base-ref }}")
+            fi
+          fi
+          if [ "${{ inputs.box32 }}" = "true" ]; then
+            ARGS+=(--box32)
+          fi
+          if [ -n "${{ inputs.ctest-regex }}" ]; then
+            ARGS+=(--ctest-regex "${{ inputs.ctest-regex }}")
+          fi
+          PYTHONPATH="$PWD/tools/box64-triage/src" python3 -m box64_triage.cli "${ARGS[@]}" > /dev/null
+
+      - name: Lint wrapped*_private.h headers changed in PR
+        if: ${{ inputs.run-wrapper-lint != false }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p rca-artifacts/lint
+          HEAD_DIR="/tmp/box64-pr-test-pr-${{ inputs.pr-number }}/src-head"
+          if [ ! -d "$HEAD_DIR" ]; then
+            HEAD_DIR="/tmp/box64-pr-test-refs/src-head"
+          fi
+          if [ -d "$HEAD_DIR/.git" ]; then
+            CHANGED=$(git -C "$HEAD_DIR" diff --name-only HEAD^1 HEAD -- 'src/wrapped*/*_private.h' || true)
+            idx=0
+            for rel in $CHANGED; do
+              if [ -f "$HEAD_DIR/$rel" ]; then
+                idx=$((idx + 1))
+                PYTHONPATH="$PWD/tools/box64-wrapper-diff/src" python3 -m box64_wrapper_diff.cli lint \
+                  "$HEAD_DIR/$rel" --format json -o "$PWD/rca-artifacts/lint/lint_${idx}.json" || true
+              fi
+            done
+          fi
+
+      - name: Emit signal-only CI RCA summary & annotations
+        id: rca
+        if: always()
+        uses: ./tools/box64-ci-rca
+        with:
+          inputs: rca-artifacts
+          title: "Box64 PR Regression & Wrapper Lint RCA"
+          write-step-summary: "true"
+          emit-annotations: "true"
+          fail-on-error: "true"
+
+      - name: Upload signal_rca.json on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box64-pr-signal-rca
+          path: |
+            ${{ steps.rca.outputs.json-path }}
+            ${{ steps.rca.outputs.markdown-path }}
+            rca-artifacts/pr_test.json
+          if-no-files-found: ignore

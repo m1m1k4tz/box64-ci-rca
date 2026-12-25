@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "box64-ci-rca"
+version = "0.1.0"
+description = "Noise-stripping, signal-only Box64 CI RCA extractor, composite GitHub Action, and reusable PR/RV64 triage workflows."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Alexander Arnold" },
+]
+keywords = ["box64", "ci", "rca", "github-actions", "dynarec", "wrapper", "riscv64"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Testing",
+]
+
+[project.scripts]
+box64-ci-rca = "box64_ci_rca.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

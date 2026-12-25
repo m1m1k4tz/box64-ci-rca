@@ -1,0 +1,131 @@
+name: Box64 Wrapper Arity & Box32 Tracking RCA
+
+on:
+  workflow_call:
+    inputs:
+      box64-repository:
+        description: "Box64 repository (owner/repo) to audit."
+        type: string
+        default: "ptitSeb/box64"
+      box64-ref:
+        description: "Git ref / branch / SHA of Box64."
+        type: string
+        default: "main"
+      run-box32-test:
+        description: "Also build Box32 (x86_64) and run box64-triage box32-test runtime probes."
+        type: boolean
+        default: true
+      fail-on-error:
+        description: "Fail the job when critical arity mismatches or Box32 probe failures remain."
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      box64-repository:
+        description: "Box64 repository (owner/repo)"
+        type: string
+        default: "ptitSeb/box64"
+      box64-ref:
+        description: "Git ref / branch / SHA"
+        type: string
+        default: "main"
+      run-box32-test:
+        description: "Build Box32 (x86_64) and run box64-triage box32-test probes"
+        type: boolean
+        default: true
+      fail-on-error:
+        description: "Exit non-zero if any critical findings remain"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  wrapper-audit-rca:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout box64-ci-rca
+        uses: actions/checkout@v4
+        with:
+          path: tools/box64-ci-rca
+
+      - name: Checkout Box64 & companion tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p tools rca-artifacts
+          git clone --depth=1 --branch "${{ inputs.box64-ref || 'main' }}" \
+            "https://github.com/${{ inputs.box64-repository || 'ptitSeb/box64' }}.git" box64
+          git clone --depth=1 https://github.com/m1m1k4tz/box64-wrapper-diff.git tools/box64-wrapper-diff
+          if [ "${{ inputs.run-box32-test }}" = "true" ]; then
+            git clone --depth=1 https://github.com/m1m1k4tz/box64-triage.git tools/box64-triage
+          fi
+
+      - name: Run 32-bit and 64-bit static wrapper arity audits
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$PWD/tools/box64-wrapper-diff/src" python3 -m box64_wrapper_diff.cli check-arity \
+            --box64-repo "$PWD/box64" \
+            --bits 32 \
+            --critical-only \
+            --format json \
+            -o "$PWD/rca-artifacts/arity_32.json" || true
+          PYTHONPATH="$PWD/tools/box64-wrapper-diff/src" python3 -m box64_wrapper_diff.cli check-arity \
+            --box64-repo "$PWD/box64" \
+            --bits 64 \
+            --critical-only \
+            --format json \
+            -o "$PWD/rca-artifacts/arity_64.json" || true
+
+      - name: Install Box32 build & i386 probe dependencies
+        if: ${{ inputs.run-box32-test == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build ccache mold python3 gcc-multilib libc6-dev-i386
+
+      - name: Build Box32 (x86_64) & run box32-test runtime probes
+        if: ${{ inputs.run-box32-test == true }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$PWD/tools/box64-triage/src" python3 -m box64_triage.cli build \
+            --box64-repo "$PWD/box64" \
+            --build-dir /tmp/box64-build-box32-audit \
+            --box32 \
+            --arch x86_64
+          PYTHONPATH="$PWD/tools/box64-triage/src" python3 -m box64_triage.cli box32-test \
+            --arch x86_64 \
+            --box64 /tmp/box64-build-box32-audit/box64 \
+            --box64-repo "$PWD/box64" \
+            --format json \
+            -o "$PWD/rca-artifacts/box32_test.json" > /dev/null || true
+
+      - name: Emit signal-only wrapper & Box32 tracking summary
+        id: rca
+        if: always()
+        uses: ./tools/box64-ci-rca
+        with:
+          inputs: rca-artifacts
+          title: "Box64 Wrapper Arity (32/64-bit) & Box32 Probe Audit (${{ inputs.box64-ref || 'main' }})"
+          write-step-summary: "true"
+          emit-annotations: "true"
+          fail-on-error: "${{ inputs.fail-on-error == true && 'true' || 'false' }}"
+
+      - name: Upload audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box64-wrapper-audit-rca
+          path: |
+            ${{ steps.rca.outputs.json-path }}
+            ${{ steps.rca.outputs.markdown-path }}
+            rca-artifacts/arity_32.json
+            rca-artifacts/arity_64.json
+            rca-artifacts/box32_test.json
+          if-no-files-found: ignore

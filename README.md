@@ -55,7 +55,8 @@ Call directly from a Box64 fork or downstream testing repo via `workflow_call` (
 
 1. **[`box64-pr-rca.yml`](.github/workflows/box64-pr-rca.yml)**: Out-of-tree exact-base vs. PR-head `box64-triage pr-test` (`x86_64`, `arm64`, or `rv64` with automatic cross-toolchain + QEMU install, `Ninja`+`ccache`, `ctest` / optional `bench-kernels`), `box64-wrapper-diff lint` + `check-arity --critical-only` on changed `src/wrapped*` files, and `box64-triage box32-test` A/B probes when `box32: true` on `x86_64`—distilled into signal-only summary + inline annotations.
 2. **[`box64-rv64-smoke-rca.yml`](.github/workflows/box64-rv64-smoke-rca.yml)**: Cross-compiles Box64 for RV64 (`riscv64-linux-gnu-gcc`), runs curated `box64-triage bench` micro-kernels under `qemu-riscv64` (`vlen256_zfa`), and emits signal-only RCA on any regression.
-3. **[`ci.yml`](.github/workflows/ci.yml)**: Self-test CI running the unit suite and dogfooding `./` on `tests/fixtures/noisy_ci_failure.log`.
+3. **[`box64-wrapper-audit-rca.yml`](.github/workflows/box64-wrapper-audit-rca.yml)**: Runs full 32-bit and 64-bit `box64-wrapper-diff check-arity --critical-only` plus optional `box64-triage box32-test` probes against a Box64 branch/ref to track open wrapper mismatches (`#4960`, `#4973`, etc.) in a single GitHub Step Summary.
+4. **[`ci.yml`](.github/workflows/ci.yml)**: Self-test CI running the unit suite and dogfooding `./` on `tests/fixtures/noisy_ci_failure.log`.
 
 Example caller in a fork:
 

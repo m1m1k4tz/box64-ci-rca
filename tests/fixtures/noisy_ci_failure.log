@@ -1,0 +1,23 @@
+2026-12-25T20:00:01.1000000Z [1/42] Building C object CMakeFiles/box64.dir/src/main.c.o
+2026-12-25T20:00:01.2000000Z [2/42] Linking C executable box64
+2026-12-25T20:00:01.3000000Z -- Build files have been written to: /tmp/build
+2026-12-25T20:00:02.0000000Z [BOX64] Dynarec for RV64, with extension: I M A F D C V Zba Zbb Zbs Zfa
+2026-12-25T20:00:02.0100000Z [BOX64] Box64 with Dynarec v0.3.9 built on Dec 25 2026
+2026-12-25T20:00:02.0200000Z [BOX64] Rename process to "test_app"
+2026-12-25T20:00:02.0300000Z [BOX64] Using native(wrapped) libc.so.6
+2026-12-25T20:00:02.0400000Z [BOX64] Using native(wrapped) libm.so.6
+2026-12-25T20:00:02.0500000Z [BOX64] Using native(wrapped) libz.so.1
+2026-12-25T20:00:02.0600000Z [BOX64] Using emulated /lib/x86_64-linux-gnu/libstdc++.so.6
+2026-12-25T20:00:02.0700000Z [BOX64] 0001|Emitting 412 bytes for 96 x64 bytes (native=320, table64=24, instsize=32, arch=12, callrets=24, entry=0x2aaaab000000)
+2026-12-25T20:00:02.1000000Z     Start 1: test01
+2026-12-25T20:00:02.1500000Z 1/3 Test #1: test01 ...........................   Passed    0.05 sec
+2026-12-25T20:00:02.1600000Z     Start 2: test02
+2026-12-25T20:00:02.2000000Z 2/3 Test #2: test02 ...........................   Passed    0.04 sec
+2026-12-25T20:00:02.2100000Z     Start 3: test_zlib
+2026-12-25T20:00:02.3000000Z Error: PltResolver: Symbol crc32_combine_gen(ver 2: crc32_combine_gen@ZLIB_1.2.12) not found, cannot apply R_X86_64_JUMP_SLOT 0x104020 in test_zlib
+2026-12-25T20:00:02.3100000Z Error: PltResolver: Symbol crc32_combine_gen(ver 2: crc32_combine_gen@ZLIB_1.2.12) not found, cannot apply R_X86_64_JUMP_SLOT 0x104028 in test_zlib
+2026-12-25T20:00:02.3200000Z Error: PltResolver: Symbol crc32_combine_gen(ver 2: crc32_combine_gen@ZLIB_1.2.12) not found, cannot apply R_X86_64_JUMP_SLOT 0x104030 in test_zlib
+2026-12-25T20:00:02.4000000Z 67% tests passed, 1 tests failed out of 3
+2026-12-25T20:00:02.4100000Z The following tests FAILED:
+2026-12-25T20:00:02.4200000Z 	  3 - test_zlib (Failed)
+2026-12-25T20:00:02.4300000Z Errors while running CTest
